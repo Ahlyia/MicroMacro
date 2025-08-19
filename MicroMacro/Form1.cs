@@ -23,11 +23,33 @@ namespace MicroMacro
         List<Instruction> Macro = new List<Instruction>();
         Stopwatch stopwatch = new Stopwatch();
 
-        // Add this at the top of your Form1 class
         private HashSet<Keys> pressedKeys = new HashSet<Keys>();
+
+        int mouseStartX = 0;
+        int mouseStartY = 0;
+
+        private bool IsModifierHeld(Keys modifier)
+        {
+            return (Control.ModifierKeys & modifier) == modifier;
+        }
 
         private void GlobalHooks_OnKeyPressed(Keys key, bool down)
         {
+            if (down)
+            {
+                if(key == Keys.F2 && !IsModifierHeld(Keys.LShiftKey))
+                {
+                    attemptRecording();
+                }
+                else
+                {
+                    if(IsModifierHeld(Keys.LShiftKey) && key == Keys.F2)
+                    {
+                        attemptPlayback();
+                    }
+                }
+            }
+
             if (!Recording) return;
 
             float delay = (float)stopwatch.Elapsed.TotalMilliseconds;
@@ -107,7 +129,7 @@ namespace MicroMacro
             elapsed_time.Text = "Time Elapsed: " + (elapsed / 1000f).ToString("F2");
 
             int progressValue = (int)((elapsed / fullTime) * 100);
-            progress.Value = Math.Max(0,Math.Min(100,progressValue));
+            progress.Value = Math.Max(0, Math.Min(100, progressValue));
 
             if (elapsed >= fullTime)
             {
@@ -133,10 +155,20 @@ namespace MicroMacro
         }
 
         // Start or stop recording
-        void attemptRecording()
+        async void attemptRecording()
         {
             if (!Recording && !Playing)
             {
+                for(int i = 5; i > 0; i-=1)
+                {
+                    await Task.Delay(1000);
+                    prerecord_timer.Text = "Recording in: " + i + "...";
+                }
+                prerecord_timer.Text = "Recording!";
+
+                mouseStartX = MousePosition.X;
+                mouseStartY = MousePosition.Y;
+
                 Recording = true;
                 Macro.Clear();
                 stopwatch.Restart();
@@ -152,6 +184,8 @@ namespace MicroMacro
                 stopwatch.Stop();
                 record.BackColor = Color.LightCoral;
                 record.Text = "Record";
+
+                prerecord_timer.Text = "";
 
                 GlobalHooks.OnKeyPressed -= GlobalHooks_OnKeyPressed;
                 GlobalHooks.OnMouseEvent -= GlobalHooks_OnMouseEvent;
@@ -179,6 +213,8 @@ namespace MicroMacro
                 play.BackColor = Color.Orange;
                 play.Text = "STOP";
 
+                InputSimulator.SetMousePos(mouseStartX, mouseStartY);
+
                 progress.Value = 0;
                 elapsed_time.Text = "Time Elapsed: 0";
                 timeElapsed = 0;
@@ -197,8 +233,38 @@ namespace MicroMacro
                     await Task.Delay((int)instr.delay);
 
                     Debug.WriteLine(instr.action);
-                    // TODO: Add actual input simulation here if desired
+
+                    if (instr.action.StartsWith("KeyDown:"))
+                    {
+                        string keyStr = instr.action.Substring("KeyDown:".Length);
+                        if (Enum.TryParse(keyStr, out Keys key))
+                            InputSimulator.KeyDown(key);
+                    }
+                    else if (instr.action.StartsWith("KeyUp:"))
+                    {
+                        string keyStr = instr.action.Substring("KeyUp:".Length);
+                        if (Enum.TryParse(keyStr, out Keys key))
+                            InputSimulator.KeyUp(key);
+                    }
+                    else if (instr.action.StartsWith("MouseMoveDelta:"))
+                    {
+                        string[] parts = instr.action.Substring("MouseMoveDelta:".Length).Split(',');
+                        int dx = int.Parse(parts[0]);
+                        int dy = int.Parse(parts[1]);
+                        InputSimulator.MoveMouseDelta(dx, dy);
+                    }
+                    else if (instr.action == "MouseDown:Left")
+                    {
+                        InputSimulator.MouseDown(true);
+                        // TODO: add mouse button press
+                    }
+                    else if (instr.action == "MouseUp:Left")
+                    {
+                        InputSimulator.MouseUp(true);
+                        // TODO: add mouse button release
+                    }
                 }
+
 
                 Playing = false;
                 play.BackColor = Color.PaleGreen;
@@ -215,7 +281,7 @@ namespace MicroMacro
             }
         }
 
-        
+
 
         private void record_Click(object sender, EventArgs e)
         {
@@ -345,5 +411,156 @@ namespace MicroMacro
             private static extern IntPtr GetModuleHandle(string lpModuleName);
         }
         #endregion
+    }
+
+    public static class InputSimulator
+    {
+        //public static void SetCursorPos(int x, int y)
+        //{
+        //    SetCursorPos(x, y);
+        //}
+
+        [DllImport("user32.dll")]
+        static extern bool SetCursorPos(int X, int Y);
+
+        public static void SetMousePos(int x, int y)
+        {
+            SetCursorPos(x, y);
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct INPUT
+        {
+            public uint type;
+            public InputUnion U;
+        }
+
+        [StructLayout(LayoutKind.Explicit)]
+        struct InputUnion
+        {
+            [FieldOffset(0)] public MOUSEINPUT mi;
+            [FieldOffset(0)] public KEYBDINPUT ki;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct MOUSEINPUT
+        {
+            public int dx;
+            public int dy;
+            public uint mouseData;
+            public uint dwFlags;
+            public uint time;
+            public IntPtr dwExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct KEYBDINPUT
+        {
+            public ushort wVk;
+            public ushort wScan;
+            public uint dwFlags;
+            public uint time;
+            public IntPtr dwExtraInfo;
+        }
+
+        [DllImport("user32.dll", SetLastError = true)]
+        static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+        // Constants
+        const uint INPUT_MOUSE = 0;
+        const uint INPUT_KEYBOARD = 1;
+
+        const uint KEYEVENTF_KEYUP = 0x0002;
+        const uint MOUSEEVENTF_MOVE = 0x0001;
+
+        // --- Keyboard ---
+        public static void KeyDown(Keys key)
+        {
+            INPUT[] inputs = new INPUT[]
+            {
+            new INPUT
+            {
+                type = INPUT_KEYBOARD,
+                U = new InputUnion
+                {
+                    ki = new KEYBDINPUT { wVk = (ushort)key }
+                }
+            }
+            };
+            SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
+        }
+
+        public static void KeyUp(Keys key)
+        {
+            INPUT[] inputs = new INPUT[]
+            {
+            new INPUT
+            {
+                type = INPUT_KEYBOARD,
+                U = new InputUnion
+                {
+                    ki = new KEYBDINPUT { wVk = (ushort)key, dwFlags = KEYEVENTF_KEYUP }
+                }
+            }
+            };
+            SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
+        }
+
+        // --- Mouse Movement (relative) ---
+        public static void MoveMouseDelta(int dx, int dy)
+        {
+            INPUT[] inputs = new INPUT[]
+            {
+            new INPUT
+            {
+                type = INPUT_MOUSE,
+                U = new InputUnion
+                {
+                    mi = new MOUSEINPUT { dx = dx, dy = dy, dwFlags = MOUSEEVENTF_MOVE }
+                }
+            }
+            };
+            SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
+        }
+
+        const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
+        const uint MOUSEEVENTF_LEFTUP = 0x0004;
+        const uint MOUSEEVENTF_RIGHTDOWN = 0x0008;
+        const uint MOUSEEVENTF_RIGHTUP = 0x0010;
+
+        public static void MouseDown(bool left)
+        {
+            uint flag = left ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_RIGHTDOWN;
+            INPUT[] inputs = new INPUT[]
+            {
+        new INPUT
+        {
+            type = INPUT_MOUSE,
+            U = new InputUnion
+            {
+                mi = new MOUSEINPUT { dwFlags = flag }
+            }
+        }
+            };
+            SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
+        }
+
+        public static void MouseUp(bool left)
+        {
+            uint flag = left ? MOUSEEVENTF_LEFTUP : MOUSEEVENTF_RIGHTUP;
+            INPUT[] inputs = new INPUT[]
+            {
+        new INPUT
+        {
+            type = INPUT_MOUSE,
+            U = new InputUnion
+            {
+                mi = new MOUSEINPUT { dwFlags = flag }
+            }
+        }
+            };
+            SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
+        }
+
     }
 }
